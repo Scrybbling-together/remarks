@@ -27,7 +27,7 @@ jobs:
         run: uv sync --all-extras --all-groups
 
       - name: Verify linting
-        run: poetry run black --check .
+        run: uv run black --check .
 
       - name: Run tests
         run: uv run pytest -m "not unfinished_feature"
