@@ -116,9 +116,6 @@ def main():
     )
     args = parser.parse_args()
     
-    # Create output directory
-    os.makedirs("test/out/data-out", exist_ok=True)
-    
     # Initialize logger
     logger = ProcessingLogger(args.db)
     
