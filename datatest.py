@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 
+import argparse
 import os
 import glob
 import time
@@ -107,11 +108,17 @@ def process_file(file_path):
         return "failed", file_path, e.stdout, e.stderr, str(e), duration
 
 def main():
-    # Create output directory
-    os.makedirs("test/out/data-out", exist_ok=True)
+    parser = argparse.ArgumentParser(description="Process .rmn test files and log results to a SQLite database.")
+    parser.add_argument(
+        "db",
+        nargs="?",
+        default="processing_log.db",
+        help="Path to the SQLite database to write results to (default: processing_log.db)"
+    )
+    args = parser.parse_args()
     
     # Initialize logger
-    logger = ProcessingLogger()
+    logger = ProcessingLogger(args.db)
     
     # Find all .rm files
     files = glob.glob("tests/in/data-tests/*.rmn")
