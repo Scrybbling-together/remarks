@@ -4,6 +4,7 @@ __pycache__/
 .devbox/
 .vscode/
 .direnv/
+.idea/
 
 _/
 TODOs.md
