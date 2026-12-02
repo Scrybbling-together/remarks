@@ -48,13 +48,43 @@ from pathlib import Path
 HEADER_V6 = b"reMarkable .lines file, version=6          "
 
 # Block types (see rmscene.scene_stream)
-BT_MIGRATION, BT_SCENE_TREE, BT_TREE_NODE, BT_GLYPH, BT_GROUP, BT_LINE, BT_TEXT_ITEM, BT_ROOT_TEXT, BT_TOMBSTONE, BT_AUTHOR_IDS, BT_PAGE_INFO, BT_SCENE_INFO = (
-    0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0D,
+(
+    BT_MIGRATION,
+    BT_SCENE_TREE,
+    BT_TREE_NODE,
+    BT_GLYPH,
+    BT_GROUP,
+    BT_LINE,
+    BT_TEXT_ITEM,
+    BT_ROOT_TEXT,
+    BT_TOMBSTONE,
+    BT_AUTHOR_IDS,
+    BT_PAGE_INFO,
+    BT_SCENE_INFO,
+) = (
+    0x00,
+    0x01,
+    0x02,
+    0x03,
+    0x04,
+    0x05,
+    0x06,
+    0x07,
+    0x08,
+    0x09,
+    0x0A,
+    0x0D,
 )
 # Block types that contain no user content and are copied verbatim.
 PASSTHROUGH_BLOCKS = {
-    BT_MIGRATION, BT_SCENE_TREE, BT_GROUP, BT_TEXT_ITEM, BT_TOMBSTONE,
-    BT_AUTHOR_IDS, BT_PAGE_INFO, BT_SCENE_INFO,
+    BT_MIGRATION,
+    BT_SCENE_TREE,
+    BT_GROUP,
+    BT_TEXT_ITEM,
+    BT_TOMBSTONE,
+    BT_AUTHOR_IDS,
+    BT_PAGE_INFO,
+    BT_SCENE_INFO,
 }
 
 # Tag value kinds
@@ -80,6 +110,7 @@ class Report:
 # --------------------------------------------------------------------------
 # Tag-stream walking (the only "parser" in here)
 # --------------------------------------------------------------------------
+
 
 def _varuint(buf: bytes | bytearray, pos: int, end: int) -> tuple[int, int]:
     result = shift = 0
@@ -142,7 +173,15 @@ _KEEP = " \t\r\n"
 
 def redact_text(s: str) -> str:
     return "".join(
-        c if c in _KEEP else _FILLER[len(c.encode("utf-8"))] if not 0xD800 <= ord(c) <= 0xDFFF else "x"
+        (
+            c
+            if c in _KEEP
+            else (
+                _FILLER[len(c.encode("utf-8"))]
+                if not 0xD800 <= ord(c) <= 0xDFFF
+                else "x"
+            )
+        )
         for c in s
     )
 
@@ -179,6 +218,7 @@ def synth_points(count: int, version: int) -> bytes:
 # Per-block scrubbers: mutate `buf[s:e]` (the block body) in place
 # --------------------------------------------------------------------------
 
+
 def _item_value(buf, s: int, e: int) -> tuple[int, int]:
     """Scene item blocks: value subblock is tag 6; its first byte is the item type."""
     sub = find_sub(buf, s, e, 6)
@@ -203,7 +243,9 @@ def scrub_line(buf: bytearray, s: int, e: int, version: int, report: Report) -> 
     size = {1: 24, 2: 14}.get(version)
     if size is None or (pe - ps) % size:
         # Do NOT normalise: a misaligned/unknown-version array may be the bug.
-        report.warn(f"line with {pe - ps} point bytes, version {version}: zeroed instead of synthesised")
+        report.warn(
+            f"line with {pe - ps} point bytes, version {version}: zeroed instead of synthesised"
+        )
         buf[ps:pe] = bytes(pe - ps)
         return
     buf[ps:pe] = synth_points((pe - ps) // size, version)
@@ -220,7 +262,9 @@ def scrub_glyph(buf: bytearray, s: int, e: int, version: int, report: Report) ->
     redact_string_payload(buf, *text)
 
 
-def scrub_tree_node(buf: bytearray, s: int, e: int, version: int, report: Report) -> None:
+def scrub_tree_node(
+    buf: bytearray, s: int, e: int, version: int, report: Report
+) -> None:
     label = find_sub(buf, s, e, 2)  # LWW string: {1: id, 2: string}
     if label is None:
         raise ScrubError("tree node has no label")
@@ -230,7 +274,9 @@ def scrub_tree_node(buf: bytearray, s: int, e: int, version: int, report: Report
     redact_string_payload(buf, *text)
 
 
-def scrub_root_text(buf: bytearray, s: int, e: int, version: int, report: Report) -> None:
+def scrub_root_text(
+    buf: bytearray, s: int, e: int, version: int, report: Report
+) -> None:
     node = find_sub(buf, s, e, 2)
     for idx in (1, 1):  # 2 -> 1 -> 1 -> [varuint count][items]
         if node is None:
@@ -260,7 +306,10 @@ SCRUBBERS = {
 # .rm file
 # --------------------------------------------------------------------------
 
-def scrub_rm(data: bytes, name: str, report: Report, keep_unknown: bool = False) -> bytes | None:
+
+def scrub_rm(
+    data: bytes, name: str, report: Report, keep_unknown: bool = False
+) -> bytes | None:
     """Return the scrubbed .rm bytes, or None if the file can't be made safe."""
     if not data.startswith(HEADER_V6):
         report.warn(f"{name}: not a v6 .rm file (header {data[:43]!r}); dropped")
@@ -269,13 +318,17 @@ def scrub_rm(data: bytes, name: str, report: Report, keep_unknown: bool = False)
     pos = len(HEADER_V6)
     while pos < len(buf):
         if pos + 8 > len(buf):
-            report.warn(f"{name}: {len(buf) - pos} trailing bytes after last block; zeroed")
+            report.warn(
+                f"{name}: {len(buf) - pos} trailing bytes after last block; zeroed"
+            )
             buf[pos:] = bytes(len(buf) - pos)
             break
         length, _unk, _minv, curv, btype = struct.unpack_from("<IBBBB", buf, pos)
         body, end = pos + 8, pos + 8 + length
         if end > len(buf):
-            report.warn(f"{name}: block type {btype:#x} at {pos} overruns file; remainder zeroed")
+            report.warn(
+                f"{name}: block type {btype:#x} at {pos} overruns file; remainder zeroed"
+            )
             buf[pos + 8 :] = bytes(len(buf) - pos - 8)
             break
         scrubber = SCRUBBERS.get(btype)
@@ -285,13 +338,19 @@ def scrub_rm(data: bytes, name: str, report: Report, keep_unknown: bool = False)
                 scrubber(work, body, end, curv, report)
                 buf = work
             except ScrubError as exc:
-                report.warn(f"{name}: block type {btype:#x} at {pos} not walkable ({exc}); body zeroed")
+                report.warn(
+                    f"{name}: block type {btype:#x} at {pos} not walkable ({exc}); body zeroed"
+                )
                 buf[body:end] = bytes(length)
         elif btype not in PASSTHROUGH_BLOCKS:
             if keep_unknown:
-                report.warn(f"{name}: unknown block type {btype:#x} at {pos} kept verbatim")
+                report.warn(
+                    f"{name}: unknown block type {btype:#x} at {pos} kept verbatim"
+                )
             else:
-                report.warn(f"{name}: unknown block type {btype:#x} at {pos}; body zeroed")
+                report.warn(
+                    f"{name}: unknown block type {btype:#x} at {pos}; body zeroed"
+                )
                 buf[body:end] = bytes(length)
         pos = end
     return bytes(buf)
@@ -302,15 +361,27 @@ def scrub_rm(data: bytes, name: str, report: Report, keep_unknown: bool = False)
 # --------------------------------------------------------------------------
 
 _UUID = re.compile(r"^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$")
-_PLAIN = re.compile(r"^(-?[0-9.]+|[0-9]+:[0-9]+)$")  # numbers, CRDT timestamps like "1:15"
+_PLAIN = re.compile(
+    r"^(-?[0-9.]+|[0-9]+:[0-9]+)$"
+)  # numbers, CRDT timestamps like "1:15"
 # ISO 8601 date, time or date-time, e.g. 2025-10-15, 2025-10-15T18:29:00.123+02:00, 18:29:00Z
 _ISO8601 = re.compile(
     r"^(\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2}([.,]\d+)?)?(Z|[+-]\d{2}(:?\d{2})?)?)?"
     r"|\d{2}:\d{2}(:\d{2}([.,]\d+)?)?(Z|[+-]\d{2}(:?\d{2})?)?)$"
 )
 _SAFE_KEYS = {
-    "fileType", "orientation", "template", "fontName", "textAlignment", "zoomMode",
-    "type", "source", "customZoomOrientation", "LastTool", "LastPen", "LastPencil",
+    "fileType",
+    "orientation",
+    "template",
+    "fontName",
+    "textAlignment",
+    "zoomMode",
+    "type",
+    "source",
+    "customZoomOrientation",
+    "LastTool",
+    "LastPen",
+    "LastPencil",
 }
 
 
@@ -321,8 +392,12 @@ def scrub_json(obj, key: str = "", parent: str = ""):
         return [scrub_json(v, key, parent) for v in obj]
     if isinstance(obj, str):
         keep = (
-            _UUID.match(obj) or _PLAIN.match(obj) or _ISO8601.match(obj) or obj == ""
-            or key in _SAFE_KEYS or key.startswith(("Last", "Secondary"))
+            _UUID.match(obj)
+            or _PLAIN.match(obj)
+            or _ISO8601.match(obj)
+            or obj == ""
+            or key in _SAFE_KEYS
+            or key.startswith(("Last", "Secondary"))
             or parent == "idx"  # CRDT sort keys; their exact value orders pages
         )
         return obj if keep else redact_text(obj)
@@ -330,7 +405,9 @@ def scrub_json(obj, key: str = "", parent: str = ""):
 
 
 def scrub_json_bytes(data: bytes) -> bytes:
-    return json.dumps(scrub_json(json.loads(data)), indent=2, ensure_ascii=False).encode()
+    return json.dumps(
+        scrub_json(json.loads(data)), indent=2, ensure_ascii=False
+    ).encode()
 
 
 def blank_pdf(data: bytes, report: Report) -> bytes | None:
@@ -359,7 +436,9 @@ def blank_pdf(data: bytes, report: Report) -> bytes | None:
 _FIXED_DATE = (2000, 1, 1, 0, 0, 0)
 
 
-def _scrub_entry(name: str, suffix: str, data: bytes, report: Report, keep_unknown: bool) -> bytes | None:
+def _scrub_entry(
+    name: str, suffix: str, data: bytes, report: Report, keep_unknown: bool
+) -> bytes | None:
     """Scrub one archive member; None means drop it (reason is in the report)."""
     if suffix == ".rm":
         return scrub_rm(data, name, report, keep_unknown)
@@ -370,7 +449,9 @@ def _scrub_entry(name: str, suffix: str, data: bytes, report: Report, keep_unkno
         meta = scrub_json(meta)
         meta["visibleName"] = "scrubbed"
         return json.dumps(meta, indent=2).encode()
-    if suffix == ".json" and ("highlights" in Path(name).parts or name.endswith("-metadata.json")):
+    if suffix == ".json" and (
+        "highlights" in Path(name).parts or name.endswith("-metadata.json")
+    ):
         return scrub_json_bytes(data)
     if suffix == ".pagedata":
         return b"".join(b"Blank\n" for _ in data.splitlines())
@@ -380,7 +461,9 @@ def _scrub_entry(name: str, suffix: str, data: bytes, report: Report, keep_unkno
     return None
 
 
-def scrub_archive(src: Path, outdir: Path, keep_unknown: bool = False) -> tuple[Path, Report]:
+def scrub_archive(
+    src: Path, outdir: Path, keep_unknown: bool = False
+) -> tuple[Path, Report]:
     report = Report()
     out_entries: list[tuple[str, bytes]] = []
 
@@ -412,16 +495,25 @@ def scrub_archive(src: Path, outdir: Path, keep_unknown: bool = False) -> tuple[
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Scrub strokes and typed text from a .rmdoc so it can be shared.")
+    ap = argparse.ArgumentParser(
+        description="Scrub strokes and typed text from a .rmdoc so it can be shared."
+    )
     ap.add_argument("file_in", type=Path)
     ap.add_argument("outdir", type=Path)
-    ap.add_argument("--keep-unknown-blocks", action="store_true",
-                    help="copy unknown .rm block types verbatim instead of zeroing them (may leak content)")
-    ap.add_argument("-v", "--verbose", action="store_true", help="list every scrubbed file")
+    ap.add_argument(
+        "--keep-unknown-blocks",
+        action="store_true",
+        help="copy unknown .rm block types verbatim instead of zeroing them (may leak content)",
+    )
+    ap.add_argument(
+        "-v", "--verbose", action="store_true", help="list every scrubbed file"
+    )
     args = ap.parse_args(argv)
 
     try:
-        dest, report = scrub_archive(args.file_in, args.outdir, args.keep_unknown_blocks)
+        dest, report = scrub_archive(
+            args.file_in, args.outdir, args.keep_unknown_blocks
+        )
     except (zipfile.BadZipFile, OSError, json.JSONDecodeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -431,7 +523,9 @@ def main(argv: list[str] | None = None) -> int:
     for w in report.warnings:
         print(f"warning: {w}", file=sys.stderr)
     print(f"wrote {dest}")
-    print("Review the output before sharing: scrubbing is best-effort.", file=sys.stderr)
+    print(
+        "Review the output before sharing: scrubbing is best-effort.", file=sys.stderr
+    )
     return 0
 
 
