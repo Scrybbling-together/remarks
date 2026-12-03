@@ -96,7 +96,8 @@
           buildInputs = [
             python
             pkgs.uv
-            pkgs.zotero
+            # Temporarily disabled due to firefox esr build issue
+            # pkgs.zotero
             pkgs.inotify-tools
             pkgs.gum
 
