@@ -4,32 +4,27 @@ import pathlib
 import sys
 import tempfile
 import zipfile
+from io import StringIO
+from xml.etree import ElementTree
 
 import fitz  # PyMuPDF
 import pylibrm_lines
-from pylibrm_lines import SceneTree, FailedToBuildTree
+from pylibrm_lines import FailedToBuildTree
 from rm_api.models import LocalDocument
-from rmc.exporters.pdf import rm_to_pdf
-import rmc.exporters.svg as svg_exporter
-from rmc.exporters.svg import (
-    build_anchor_pos,
-    get_bounding_box,
-    set_device,
-    set_dimensions_for_pdf,
-    rmc_config,
-)
-from rmc.exporters.svg import rm_to_svg
-
-import rmc
-from rmscene import SceneTree
+from rmc.exporters.pdf import svg_to_pdf
+from rmc.exporters.svg import set_device, set_dimensions_for_pdf, tree_to_svg
 
 from .Document import Document
 from .conversion.parsing import parse_rm_file
-from .metadata import ReMarkableAnnotationsFileHeaderVersion
 from .output.ObsidianMarkdownFile import ObsidianMarkdownFile
-from .output.PdfFile import apply_smart_highlight, add_error_annotation
+from .output.PdfFile import (
+    add_error_annotation,
+    apply_smart_highlight,
+    overlay_annotations,
+)
 from .utils import (
     is_document,
+    is_inserted_page,
     get_document_filetype,
     get_visible_name,
     get_ui_path,
@@ -153,22 +148,14 @@ def process_document(
         ]
         obsidian_markdown.add_highlights(page_uuid, glyph_ranges)
 
-        # Get PDF page dimensions BEFORE parsing to ensure correct SCALE is used
-        page_rotation = page.rotation
-        page.set_rotation(0)
-        w_bg, h_bg = page.cropbox.width, page.cropbox.height
-        if int(page_rotation) in [90, 270]:
-            w_bg, h_bg = h_bg, w_bg
-        page.set_rotation(page_rotation)  # Restore rotation
-
-        # Set SVG dimensions: use PDF dimensions if there's backing content,
-        # otherwise use device setting for notebooks
-        has_backing_pdf = page.get_contents()
+        # Empty PDF pages still have a size. Only inserted sheets and
+        # notebooks use the device profile. page.rect includes crop, rotation
+        # and UserUnit, in the points seen by the reader.
+        has_backing_pdf = document.doc_type in ("pdf", "epub") and not (
+            document.pages_map and is_inserted_page(document.pages_map[page_idx])
+        )
         if has_backing_pdf:
-            logging.info(
-                f"Setting page dimensions based on pdf: {round(w_bg, 2)} x {round(h_bg, 2)}"
-            )
-            set_dimensions_for_pdf(w_bg, h_bg)
+            set_dimensions_for_pdf(page.rect.width, page.rect.height)
         elif device:
             logging.info(f"Setting page dimensions based on device: {device}")
             set_device(device)
@@ -178,79 +165,26 @@ def process_document(
             )
             set_device("RMPP")
 
-        (ann_data, has_ann_hl), version = parse_rm_file(rm_annotation_file)
+        (ann_data, _), _ = parse_rm_file(rm_annotation_file)
         temp_pdf = tempfile.NamedTemporaryFile(
             suffix=".pdf", mode="w", delete=False, dir=REMARKS_TEMP_DIR
         )
-
-        # This offset is used for smart highlights
-        highlights_x_translation = 0
+        origin = fitz.Point(0, 0)
         try:
-
-            # convert the pdf
-            rm_to_pdf(rm_annotation_file, temp_pdf.name)
-
-            svg_pdf = fitz.open(temp_pdf.name)
-
-            # if the background page is not empty, need to merge svg on top of background page
-            if has_backing_pdf:
-                # w_bg, h_bg already calculated above
-                # find the (top, right) coordinates of the svg
-                anchor_pos = build_anchor_pos(ann_data["scene_tree"].root_text)
-                # Convert PDF dimensions to screen coordinates for bounding box default
-                # PDF uses points (72 DPI), screen uses device DPI; SCALE = 72/DPI
-                # reMarkable uses center-top origin: x from -w/2 to w/2, y from 0 to h
-                w_bg_screen = w_bg / rmc_config.scale
-                h_bg_screen = h_bg / rmc_config.scale
-                pdf_default_bounds = (-w_bg_screen / 2, w_bg_screen / 2, 0, h_bg_screen)
-                x_min, x_max, y_min, y_max = get_bounding_box(
-                    ann_data["scene_tree"].root, anchor_pos, default=pdf_default_bounds
-                )
-                x_shift, y_shift, w_svg, h_svg = (
-                    rmc_config.xx(x_min),
-                    rmc_config.yy(y_min),
-                    rmc_config.xx(x_max - x_min + 1),
-                    rmc_config.yy(y_max - y_min + 1),
-                )
-
-                # compute the width/height of a blank page that can contain both svg and background pdf
-                width, height = max(w_svg, w_bg), max(h_svg, h_bg)
-                # compute position of svg and background in the new_page
-                # reMarkable (0,0) is at center-top of PDF page
-                # SVG coordinates need to be positioned relative to this center-top origin
-                x_svg, y_svg = 0, 0
-                x_bg, y_bg = 0, 0
-
-                if w_svg > w_bg:
-                    x_bg = width / 2 - w_bg / 2 - (w_svg / 2 + x_shift)
-                    # Highlights need to account for reMarkable's center-top origin: PDF center = w_bg/2
-                    highlights_x_translation = x_bg + w_bg / 2
-                elif w_svg < w_bg:
-                    x_svg = width / 2 - w_svg / 2 + (w_svg / 2 + x_shift)
-                    # When SVG is smaller, PDF spans full width, so center is at w_bg/2
-                    highlights_x_translation = w_bg / 2
-                if h_svg > h_bg:
-                    y_bg = -y_shift
-                elif h_svg < h_bg:
-                    y_svg = y_shift
-
-                # create the merged page in independent document as show_pdf_page can't be done on the same document
-                doc = fitz.open()
-                page = doc.new_page(-1, width=width, height=height)
-                page.show_pdf_page(
-                    fitz.Rect(x_bg, y_bg, x_bg + w_bg, y_bg + h_bg),
-                    rmc_pdf_src,
-                    page_idx,
-                    rotate=-page_rotation,
-                )
-                page.show_pdf_page(
-                    fitz.Rect(x_svg, y_svg, x_svg + w_svg, y_svg + h_svg), svg_pdf, 0
-                )
-
-                rmc_pdf_src.insert_pdf(doc, start_at=page_idx)
-            else:
-                rmc_pdf_src.insert_pdf(svg_pdf, start_at=page_idx)
-            rmc_pdf_src.delete_page(page_idx + 1)
+            svg = StringIO()
+            tree_to_svg(ann_data["scene_tree"], svg)
+            svg_to_pdf(svg, temp_pdf)
+            with fitz.open(temp_pdf.name) as svg_pdf:
+                if has_backing_pdf:
+                    # Use the actual SVG bounds, including text anchors and
+                    # margin strokes. Only the opening tag is needed.
+                    svg.seek(0)
+                    _, root = next(ElementTree.iterparse(svg, events=["start"]))
+                    view_box = tuple(map(float, root.attrib["viewBox"].split()))
+                    origin = overlay_annotations(page, svg_pdf, view_box)
+                else:
+                    rmc_pdf_src.insert_pdf(svg_pdf, start_at=page_idx)
+                    rmc_pdf_src.delete_page(page_idx + 1)
         except AttributeError:
             add_error_annotation(page)
         finally:
@@ -258,11 +192,10 @@ def process_document(
             os.remove(temp_pdf.name)
 
         if ann_data:
-            if ann_data["highlights"]:
-                for highlight in ann_data["highlights"]:
-                    apply_smart_highlight(
-                        rmc_pdf_src[page_idx], highlight, highlights_x_translation
-                    )
+            for highlight in ann_data["highlights"]:
+                apply_smart_highlight(
+                    rmc_pdf_src[page_idx], highlight, origin.x, origin.y
+                )
 
     output_pdf_path = output_dir / f"{relative_doc_path} _remarks.pdf"
     output_pdf_path.parent.mkdir(parents=True, exist_ok=True)
